@@ -36,6 +36,8 @@ pub enum ExerciseKind {
     ZhDialogue(usize),
     Test { secs: u32 },
     ZhTest { secs: u32 },
+    /// 错词复习：(汉字, 拼音) 列表
+    WrongWords(Vec<(String, String)>),
 }
 
 impl ExerciseKind {
@@ -60,6 +62,7 @@ impl ExerciseKind {
                 | ExerciseKind::ZhSentences(_)
                 | ExerciseKind::ZhDialogue(_)
                 | ExerciseKind::ZhTest { .. }
+                | ExerciseKind::WrongWords(_)
         )
     }
 
@@ -74,6 +77,7 @@ impl ExerciseKind {
             ExerciseKind::ZhDialogue(_) => "常见对话",
             ExerciseKind::Test { .. } => "英文测试",
             ExerciseKind::ZhTest { .. } => "中文测试",
+            ExerciseKind::WrongWords(_) => "错词复习",
         }
     }
 
@@ -95,6 +99,7 @@ impl ExerciseKind {
             ExerciseKind::ZhDialogue(i) => zh::nth_of(ZhKind::Dialogue, *i).title.clone(),
             ExerciseKind::Test { secs } => format!("{secs} 秒"),
             ExerciseKind::ZhTest { secs } => format!("{} 分钟", secs / 60),
+            ExerciseKind::WrongWords(words) => format!("{} 词", words.len()),
         }
     }
 
@@ -109,6 +114,7 @@ impl ExerciseKind {
             ExerciseKind::ZhDialogue(_) => format!("常见对话 · {}", self.label()),
             ExerciseKind::Test { secs } => format!("限时测试 · {secs} 秒"),
             ExerciseKind::ZhTest { secs } => format!("中文模拟考 · {} 分钟", secs / 60),
+            ExerciseKind::WrongWords(_) => "错词复习".to_string(),
         }
     }
 
@@ -120,6 +126,14 @@ impl ExerciseKind {
             ExerciseKind::ZhDialogue(i) => ExerciseKind::ZhDialogue((i + 1) % zh::count_of(ZhKind::Dialogue)),
             ExerciseKind::ZhSentences(_) => {
                 ExerciseKind::ZhSentences(rng.below(zh::count_of(ZhKind::Sentence).max(1)))
+            }
+            ExerciseKind::WrongWords(words) => {
+                let mut w = words.clone();
+                for i in (1..w.len()).rev() {
+                    let j = rng.below(i + 1);
+                    w.swap(i, j);
+                }
+                ExerciseKind::WrongWords(w)
             }
             other => other.clone(),
         }
@@ -135,6 +149,8 @@ pub struct PracticeState {
     pub result: Option<SessionResult>,
     /// 结算时与上一次同模式成绩的差值（本组 - 上次）
     pub prev_delta: Option<f64>,
+    /// 本组打错的词（汉字, 拼音, 错误次数），结算时计算
+    pub wrong_words: Vec<(String, String, u32)>,
 }
 
 impl PracticeState {
@@ -208,10 +224,17 @@ impl PracticeState {
                 policy = ErrorPolicy::Block;
                 limit = Some(Duration::from_secs(*secs as u64));
             }
+            ExerciseKind::WrongWords(words) => {
+                let pt = crate::content::pinyin_text_from_pairs(words);
+                text = pt.text.clone();
+                pinyin = Some(pt);
+                policy = ErrorPolicy::Block;
+                limit = None;
+            }
         }
         let marks = pinyin.as_ref().map(|pt| pt.unit_marks.clone()).unwrap_or_default();
         let session = TypingSession::new(&text, policy, limit, marks);
-        Self { kind, session, pinyin, flash: None, saved: false, result: None, prev_delta: None }
+        Self { kind, session, pinyin, flash: None, saved: false, result: None, prev_delta: None, wrong_words: Vec::new() }
     }
 
     pub fn speed_of(&self, r: &SessionResult) -> f64 {
@@ -245,6 +268,7 @@ pub fn make_record(kind: &ExerciseKind, r: &SessionResult) -> Record {
         chars: r.correct_chars,
         mistakes: r.mistakes.iter().take(10).copied().collect(),
         score: 0,
+        wrong_words: Vec::new(),
     }
 }
 
@@ -484,6 +508,7 @@ pub fn make_game_record(r: &GameResult) -> Record {
         chars: r.hits,
         mistakes: r.mistakes.iter().take(10).copied().collect(),
         score: r.score,
+        wrong_words: Vec::new(),
     }
 }
 
@@ -502,6 +527,10 @@ pub struct DaziApp {
     pub history_chart: ChartTab,
     /// 导出 CSV 的即时反馈（文案, 时间）
     pub export_note: Option<(String, Instant)>,
+    /// 盲打模式：中文练习隐藏拼音与下一键提示
+    pub blind_mode: bool,
+    /// 成绩页：是否打开错键热力图弹窗
+    pub show_heatmap: bool,
 }
 
 impl DaziApp {
@@ -516,6 +545,8 @@ impl DaziApp {
             history_page: 0,
             history_chart: ChartTab::English,
             export_note: None,
+            blind_mode: false,
+            show_heatmap: false,
         }
     }
 

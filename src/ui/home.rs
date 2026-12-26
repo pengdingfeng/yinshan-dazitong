@@ -241,6 +241,14 @@ pub fn show(ui: &mut Ui, app: &mut DaziApp) {
         11.5,
         TEXT_DIM,
     );
+    paint::text(
+        &p,
+        pos2(c1.right() - 18.0, c1.top() + 30.0),
+        Align2::RIGHT_CENTER,
+        "★ 完成 · ★★ ≥95% · ★★★ 满分",
+        11.0,
+        TEXT_FAINT,
+    );
     let chip_w = (480.0 - 40.0 - 24.0) / 4.0;
     let chip_h = 30.0;
     let chips_y = c1.top() + 80.0;
@@ -252,8 +260,11 @@ pub fn show(ui: &mut Ui, app: &mut DaziApp) {
             vec2(chip_w, chip_h),
         );
         let short = lesson.name.split("· ").nth(1).unwrap_or(lesson.name);
-        let label = format!("{}  {}", i + 1, short);
-        if paint::button(ui, r, ("drill", i), &label, 12.5, &BtnStyle::soft()).clicked() {
+        let stars = app.history.lesson_stars(lesson.name);
+        let star_txt = if stars > 0 { format!(" {}", "★".repeat(stars as usize)) } else { String::new() };
+        let label = format!("{}  {}{}", i + 1, short, star_txt);
+        let style = if stars > 0 { BtnStyle::mint() } else { BtnStyle::soft() };
+        if paint::button(ui, r, ("drill", i), &label, 12.0, &style).clicked() {
             app.start_practice(ExerciseKind::KeyDrill(i));
         }
     }

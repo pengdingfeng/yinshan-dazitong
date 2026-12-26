@@ -28,11 +28,17 @@ pub struct Record {
     /// 打字游戏得分；非游戏记录为 0
     #[serde(default)]
     pub score: u32,
+    /// 本组打错的词（汉字, 拼音, 错误次数），最多 10 个；旧数据无此字段
+    #[serde(default)]
+    pub wrong_words: Vec<(String, String, u32)>,
 }
 
 impl Record {
     pub fn is_pinyin(&self) -> bool {
-        matches!(self.mode.as_str(), "拼音词语" | "中文文章" | "常见句子" | "常见对话" | "中文测试")
+        matches!(
+            self.mode.as_str(),
+            "拼音词语" | "中文文章" | "常见句子" | "常见对话" | "中文测试" | "错词复习"
+        )
     }
 
     pub fn is_test(&self) -> bool {
@@ -174,6 +180,35 @@ impl History {
         v.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
         v
     }
+
+    /// 汇总历史上打错的词：按累计错误次数降序（同汉字合并），取前 limit 个
+    pub fn review_words(&self, limit: usize) -> Vec<(String, String, u32)> {
+        let mut map: BTreeMap<String, (String, u32)> = BTreeMap::new();
+        for r in &self.records {
+            for (hanzi, pinyin, n) in &r.wrong_words {
+                let e = map.entry(hanzi.clone()).or_insert((pinyin.clone(), 0));
+                e.1 += *n;
+            }
+        }
+        let mut v: Vec<(String, String, u32)> = map.into_iter().map(|(h, (p, n))| (h, p, n)).collect();
+        v.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
+        v.truncate(limit);
+        v
+    }
+
+    /// 键位练习某关卡的星级：0=未完成，1=完成过，2=最佳正确率 ≥95%，3=最佳正确率 100%
+    pub fn lesson_stars(&self, label: &str) -> u8 {
+        let mut best: Option<f32> = None;
+        for r in self.records.iter().filter(|r| r.mode == "键位练习" && r.label == label) {
+            best = Some(best.map_or(r.accuracy, |b: f32| b.max(r.accuracy)));
+        }
+        match best {
+            None => 0,
+            Some(a) if a >= 99.9 => 3,
+            Some(a) if a >= 95.0 => 2,
+            Some(_) => 1,
+        }
+    }
 }
 
 fn csv_field(s: &str) -> String {
@@ -230,6 +265,7 @@ mod tests {
             chars: 250,
             mistakes: vec![],
             score: 0,
+            wrong_words: vec![],
         }
     }
 
@@ -350,6 +386,62 @@ mod tests {
         h.push(g2);
         h.push(sample(3));
         assert_eq!(h.best_game_score(), 320);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn review_words_aggregate_and_rank() {
+        let dir = std::env::temp_dir().join(format!("dazi_ww_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let mut h = History::load_from(dir.join("history.json"));
+        let mut r1 = sample(1);
+        r1.mode = "中文文章".into();
+        r1.wrong_words = vec![
+            ("取款".into(), "qukuan".into(), 2),
+            ("转账".into(), "zhuanzhang".into(), 1),
+        ];
+        let mut r2 = sample(2);
+        r2.mode = "中文测试".into();
+        r2.wrong_words = vec![("取款".into(), "qukuan".into(), 1), ("凭证".into(), "pingzheng".into(), 3)];
+        h.push(r1);
+        h.push(r2);
+        let top = h.review_words(10);
+        assert_eq!(
+            top,
+            vec![
+                ("凭证".to_string(), "pingzheng".to_string(), 3),
+                ("取款".to_string(), "qukuan".to_string(), 3),
+                ("转账".to_string(), "zhuanzhang".to_string(), 1),
+            ]
+        );
+        assert_eq!(h.review_words(1).len(), 1);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn lesson_stars_follow_best_accuracy() {
+        let dir = std::env::temp_dir().join(format!("dazi_star_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let mut h = History::load_from(dir.join("history.json"));
+        let label = "第 1 关 · 基准键";
+        assert_eq!(h.lesson_stars(label), 0);
+        let mut r = sample(1);
+        r.mode = "键位练习".into();
+        r.label = label.into();
+        r.accuracy = 90.0;
+        h.push(r.clone());
+        assert_eq!(h.lesson_stars(label), 1);
+        r.ts = 2;
+        r.accuracy = 96.0;
+        h.push(r.clone());
+        assert_eq!(h.lesson_stars(label), 2);
+        r.ts = 3;
+        r.accuracy = 100.0;
+        h.push(r);
+        assert_eq!(h.lesson_stars(label), 3);
+        assert_eq!(h.lesson_stars("第 2 关 · 食指中指"), 0);
         let _ = fs::remove_dir_all(&dir);
     }
 }

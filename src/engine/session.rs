@@ -37,6 +37,8 @@ pub struct SessionResult {
     pub units: u32,
     /// 本组按错的「目标字符」及次数，按次数降序
     pub mistakes: Vec<(char, u32)>,
+    /// 本组每次按错时的光标位置（用于定位打错的词）
+    pub wrong_positions: Vec<usize>,
 }
 
 pub struct TypingSession {
@@ -54,6 +56,8 @@ pub struct TypingSession {
     wrong_keystrokes: u32,
     /// 目标字符 -> 按错次数
     wrong_by_char: BTreeMap<char, u32>,
+    /// 每次按错时的光标位置
+    wrong_positions: Vec<usize>,
 }
 
 impl TypingSession {
@@ -74,6 +78,7 @@ impl TypingSession {
             correct_keystrokes: 0,
             wrong_keystrokes: 0,
             wrong_by_char: BTreeMap::new(),
+            wrong_positions: Vec::new(),
         }
     }
 
@@ -117,6 +122,7 @@ impl TypingSession {
         } else {
             self.wrong_keystrokes += 1;
             *self.wrong_by_char.entry(self.chars[self.cursor]).or_insert(0) += 1;
+            self.wrong_positions.push(self.cursor);
             self.states[self.cursor] = CharState::Wrong;
             if self.policy == ErrorPolicy::Advance {
                 self.cursor += 1;
@@ -182,6 +188,10 @@ impl TypingSession {
         v
     }
 
+    pub fn wrong_positions(&self) -> &[usize] {
+        &self.wrong_positions
+    }
+
     pub fn accuracy(&self) -> f32 {
         if self.keystrokes == 0 {
             return 100.0;
@@ -232,6 +242,7 @@ impl TypingSession {
             timed_out: self.timed_out,
             units: self.completed_units(),
             mistakes: self.mistakes(),
+            wrong_positions: self.wrong_positions.clone(),
         }
     }
 }
@@ -359,6 +370,8 @@ mod tests {
         assert_eq!(s.type_char('a', start), TypeOutcome::Finished);
         assert_eq!(s.mistakes(), vec![('a', 2), ('b', 1)]);
         assert_eq!(s.result(start).mistakes, s.mistakes());
+        // 两次按错都发生在光标 0（目标 a），第三次在光标 1（目标 b）
+        assert_eq!(s.wrong_positions(), &[0, 0, 1]);
     }
 
     #[test]

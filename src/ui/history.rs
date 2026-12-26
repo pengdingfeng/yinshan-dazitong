@@ -1,12 +1,15 @@
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{pos2, vec2, Align2, Color32, Painter, Pos2, Rect, Stroke, Ui};
 
 use super::chrome;
 use super::fonts;
+use super::keyboard;
 use super::paint::{self, BtnStyle};
 use super::theme::*;
-use crate::app::{ChartTab, DaziApp, Page};
+use crate::app::{ChartTab, DaziApp, ExerciseKind, Page};
+use crate::engine::keymap::{key_for_char, PhysKey};
 use crate::store::{format_ts, Record};
 
 const PAGE_SIZE: usize = 7;
@@ -145,6 +148,18 @@ pub fn show(ui: &mut Ui, app: &mut DaziApp) {
         if note_active {
             ui.ctx().request_repaint_after(Duration::from_secs(2));
         }
+        let review_words = app.history.review_words(12);
+        if !review_words.is_empty() {
+            let review_rect = Rect::from_min_size(
+                pos2(export_rect.left() - 10.0 - 108.0, clear_rect.top()),
+                vec2(108.0, 34.0),
+            );
+            if paint::button(ui, review_rect, "review-words", "错词复习", 13.5, &BtnStyle::mint()).clicked() {
+                let pairs: Vec<(String, String)> = review_words.into_iter().map(|(h, p, _)| (h, p)).collect();
+                app.start_practice(ExerciseKind::WrongWords(pairs));
+                return;
+            }
+        }
         let label = if confirming { "确认清空？" } else { "清空记录" };
         if confirming {
             if paint::button(ui, clear_rect, "clear", label, 13.5, &BtnStyle::danger_solid()).clicked() {
@@ -260,6 +275,10 @@ pub fn show(ui: &mut Ui, app: &mut DaziApp) {
         13.0,
         TEXT,
     );
+    let heat_btn = Rect::from_min_size(pos2(chart.right() - 22.0 - 58.0, chart.top() + 13.0), vec2(58.0, 22.0));
+    if paint::button(ui, heat_btn, "open-heatmap", "热力图", 11.5, &BtnStyle::ghost()).clicked() {
+        app.show_heatmap = true;
+    }
     let mistakes = app.history.mistake_totals(zh_tab);
     if mistakes.is_empty() {
         paint::text(
@@ -405,6 +424,103 @@ pub fn show(ui: &mut Ui, app: &mut DaziApp) {
                 12.0,
                 TEXT_DIM,
             );
+        }
+    }
+
+    // ---- 错键热力图弹窗 ----
+    if app.show_heatmap {
+        let screen = ui.max_rect();
+        p.rect_filled(screen, paint::cr(0.0), OVERLAY);
+        let modal = Rect::from_center_size(screen.center(), vec2(860.0, 470.0));
+        p.rect_filled(
+            modal.translate(vec2(0.0, 10.0)),
+            paint::cr(22.0),
+            Color32::from_rgba_premultiplied(0, 0, 0, 40),
+        );
+        p.rect(modal, paint::cr(22.0), CARD, Stroke::new(1.0, CARD_BORDER), eframe::egui::StrokeKind::Inside);
+        paint::text_bold(
+            &p,
+            pos2(modal.left() + 28.0, modal.top() + 28.0),
+            Align2::LEFT_CENTER,
+            "累计错键热力图",
+            17.0,
+            TEXT,
+        );
+        paint::text(
+            &p,
+            pos2(modal.left() + 28.0, modal.top() + 50.0),
+            Align2::LEFT_CENTER,
+            "颜色越深，表示这个键按错得越多；键帽右上角数字为累计错误次数",
+            12.0,
+            TEXT_DIM,
+        );
+        let tab_w = 62.0;
+        let tab_h = 26.0;
+        let zh_r = Rect::from_min_size(pos2(modal.right() - 28.0 - tab_w, modal.top() + 16.0), vec2(tab_w, tab_h));
+        let en_r = Rect::from_min_size(pos2(zh_r.left() - 6.0 - tab_w, zh_r.top()), vec2(tab_w, tab_h));
+        let heat_zh = app.history_chart == ChartTab::Chinese;
+        let (en_style, zh_style) = if heat_zh {
+            (BtnStyle::ghost(), BtnStyle::soft())
+        } else {
+            (BtnStyle::soft(), BtnStyle::ghost())
+        };
+        if paint::button(ui, en_r, "heat-en", "英文", 12.5, &en_style).clicked() {
+            app.history_chart = ChartTab::English;
+        }
+        if paint::button(ui, zh_r, "heat-zh", "中文", 12.5, &zh_style).clicked() {
+            app.history_chart = ChartTab::Chinese;
+        }
+        let heat_zh = app.history_chart == ChartTab::Chinese;
+        let mut map: HashMap<PhysKey, u32> = HashMap::new();
+        for (ch, n) in app.history.mistake_totals(heat_zh) {
+            if let Some((pk, _)) = key_for_char(ch) {
+                *map.entry(pk).or_insert(0) += n;
+            }
+        }
+        let heat: Vec<(PhysKey, u32)> = map.into_iter().collect();
+        let kb_rect = Rect::from_min_size(
+            pos2(modal.left() + 28.0, modal.top() + 72.0),
+            vec2(modal.width() - 56.0, 290.0),
+        );
+        keyboard::draw_heat(ui, kb_rect, &heat);
+
+        // 图例：少 → 多
+        let ly = modal.top() + 394.0;
+        paint::text(&p, pos2(modal.left() + 28.0, ly), Align2::LEFT_CENTER, "错误次数", 11.5, TEXT_DIM);
+        let grad = Rect::from_min_size(pos2(modal.left() + 90.0, ly - 5.0), vec2(140.0, 10.0));
+        let base = Color32::from_rgb(0xEE, 0xF2, 0xF7);
+        let hot = Color32::from_rgb(0xDC, 0x26, 0x26);
+        for i in 0..14 {
+            let t0 = i as f32 / 14.0;
+            let t1 = (i + 1) as f32 / 14.0;
+            let c = mix(base, hot, 0.18 + 0.68 * (t0 + t1) * 0.5);
+            p.rect_filled(
+                Rect::from_min_size(pos2(grad.left() + grad.width() * t0, grad.top()), vec2(grad.width() / 14.0 + 0.5, 10.0)),
+                paint::cr(0.0),
+                c,
+            );
+        }
+        paint::text(&p, pos2(grad.left() - 6.0, ly), Align2::RIGHT_CENTER, "少", 11.0, TEXT_FAINT);
+        paint::text(&p, pos2(grad.right() + 6.0, ly), Align2::LEFT_CENTER, "多", 11.0, TEXT_FAINT);
+        if heat.is_empty() {
+            paint::text(
+                &p,
+                pos2(grad.right() + 34.0, ly),
+                Align2::LEFT_CENTER,
+                if heat_zh { "还没有中文练习的错键数据" } else { "还没有英文练习的错键数据" },
+                11.5,
+                TEXT_FAINT,
+            );
+        }
+        let close_r = Rect::from_min_size(
+            pos2(modal.right() - 28.0 - 120.0, modal.bottom() - 24.0 - 38.0),
+            vec2(120.0, 38.0),
+        );
+        if paint::button(ui, close_r, "heat-close", "关闭", 13.5, &BtnStyle::primary()).clicked() {
+            app.show_heatmap = false;
+        }
+        if ui.input(|i| i.key_pressed(eframe::egui::Key::Escape)) {
+            app.show_heatmap = false;
         }
     }
 }

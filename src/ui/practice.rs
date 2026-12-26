@@ -254,6 +254,7 @@ fn draw_word_grid(
     cursor: usize,
     finished: bool,
     grid: &WordGrid,
+    blind: bool,
 ) {
     let han_regular = FontId::new(WG_HANZI, fonts::regular());
     let han_bold = FontId::new(WG_HANZI, fonts::bold());
@@ -289,37 +290,56 @@ fn draw_word_grid(
                 hcolor,
             );
 
-            // 拼音逐字母着色
-            let mut job = LayoutJob::default();
-            job.wrap.max_width = f32::INFINITY;
-            for (j, ch) in py.chars().enumerate() {
-                let g = ph.start + j;
-                let (color, bg) = if g < cursor {
-                    (TEXT, Color32::TRANSPARENT)
-                } else if g == cursor && !finished {
-                    if states.get(g).copied() == Some(CharState::Wrong) {
-                        (Color32::WHITE, RED)
-                    } else {
-                        (Color32::WHITE, ACCENT)
-                    }
-                } else {
-                    (TEXT_FAINT, Color32::TRANSPARENT)
-                };
-                let fmt = egui::TextFormat {
-                    font_id: py_font.clone(),
-                    color,
-                    background: bg,
-                    expand_bg: if bg == Color32::TRANSPARENT { 0.0 } else { 1.5 },
-                    line_height: Some(WG_PINYIN_LINE),
-                    ..Default::default()
-                };
-                let mut buf = [0u8; 4];
-                job.append(ch.encode_utf8(&mut buf), 0.0, fmt);
-            }
-            let pg = p.layout_job(job);
             let py_top = y + WG_HANZI_LINE + 2.0;
-            let px = x + (w - pg.size().x) * 0.5;
-            p.galley(pos2(px, py_top), pg, TEXT);
+            if blind {
+                // 盲打模式：不显示拼音，当前词用进度条反馈输入到第几个字母
+                if !finished && wi == grid.cursor_word && cursor >= ph.start {
+                    let total = (ph.end - ph.start).max(1) as f32;
+                    let done = (cursor.min(ph.end) - ph.start) as f32;
+                    let wrong_now = states.get(cursor).copied() == Some(CharState::Wrong);
+                    let bar = Rect::from_min_size(pos2(x, py_top + WG_PINYIN_LINE * 0.5 - 2.5), vec2(w, 5.0));
+                    p.rect_filled(bar, paint::cr(2.5), Color32::from_rgb(0xE2, 0xE8, 0xF0));
+                    let fw = w * (done / total);
+                    if fw > 0.5 {
+                        p.rect_filled(
+                            Rect::from_min_size(bar.min, vec2(fw, 5.0)),
+                            paint::cr(2.5),
+                            if wrong_now { RED } else { ACCENT },
+                        );
+                    }
+                }
+            } else {
+                // 拼音逐字母着色
+                let mut job = LayoutJob::default();
+                job.wrap.max_width = f32::INFINITY;
+                for (j, ch) in py.chars().enumerate() {
+                    let g = ph.start + j;
+                    let (color, bg) = if g < cursor {
+                        (TEXT, Color32::TRANSPARENT)
+                    } else if g == cursor && !finished {
+                        if states.get(g).copied() == Some(CharState::Wrong) {
+                            (Color32::WHITE, RED)
+                        } else {
+                            (Color32::WHITE, ACCENT)
+                        }
+                    } else {
+                        (TEXT_FAINT, Color32::TRANSPARENT)
+                    };
+                    let fmt = egui::TextFormat {
+                        font_id: py_font.clone(),
+                        color,
+                        background: bg,
+                        expand_bg: if bg == Color32::TRANSPARENT { 0.0 } else { 1.5 },
+                        line_height: Some(WG_PINYIN_LINE),
+                        ..Default::default()
+                    };
+                    let mut buf = [0u8; 4];
+                    job.append(ch.encode_utf8(&mut buf), 0.0, fmt);
+                }
+                let pg = p.layout_job(job);
+                let px = x + (w - pg.size().x) * 0.5;
+                p.galley(pos2(px, py_top), pg, TEXT);
+            }
 
             // 词间空格的位置光标
             if !finished && cursor == ph.end && pt.text.as_bytes().get(ph.end) == Some(&b' ') {
@@ -419,7 +439,11 @@ pub fn show(ui: &mut Ui, app: &mut DaziApp) {
     if ps.session.is_finished() && !ps.saved {
         let r = ps.session.result(now);
         if r.correct_chars > 0 {
-            let rec = crate::app::make_record(&ps.kind, &r);
+            let mut rec = crate::app::make_record(&ps.kind, &r);
+            if let Some(pt) = ps.pinyin.as_ref() {
+                ps.wrong_words = crate::content::wrong_words_of(&r, pt);
+                rec.wrong_words = ps.wrong_words.clone();
+            }
             // 与上一次同模式成绩对比（对比后再入历史）
             ps.prev_delta = app
                 .history
@@ -486,6 +510,21 @@ pub fn show(ui: &mut Ui, app: &mut DaziApp) {
     } else {
         None
     };
+    // 盲打开关（仅拼音类练习）
+    let mut blind = app.blind_mode && ps.pinyin.is_some() && !finished;
+    let mut info_right = esc_rect.map(|r| r.left()).unwrap_or(c.right());
+    if !finished && ps.pinyin.is_some() {
+        if let Some(er) = esc_rect {
+            let tog = Rect::from_min_size(pos2(er.left() - 12.0 - 96.0, crumbs_y - 14.0), vec2(96.0, 28.0));
+            let label = if blind { "盲打 · 开" } else { "盲打 · 关" };
+            let style = if blind { BtnStyle::soft() } else { BtnStyle::ghost() };
+            if paint::button(ui, tog, "blind-toggle", label, 12.0, &style).clicked() {
+                app.blind_mode = !app.blind_mode;
+                blind = app.blind_mode && ps.pinyin.is_some() && !finished;
+            }
+            info_right = tog.left();
+        }
+    }
 
     // 指标条
     let ty = c.top() + 44.0;
@@ -529,9 +568,10 @@ pub fn show(ui: &mut Ui, app: &mut DaziApp) {
         if grid.pages > 1 && !finished {
             if let Some(er) = esc_rect {
                 let page_info = format!("第 {}/{} 页", grid.page_start / WG_PAGE_ROWS + 1, grid.pages);
+                let _ = er;
                 paint::text(
                     &p,
-                    pos2(er.left() - 14.0, crumbs_y),
+                    pos2(info_right - 14.0, crumbs_y),
                     Align2::RIGHT_CENTER,
                     page_info,
                     12.0,
@@ -541,7 +581,7 @@ pub fn show(ui: &mut Ui, app: &mut DaziApp) {
         }
         text_card = Rect::from_min_size(pos2(c.left(), card_y), vec2(c.width(), WG_CARD_H));
         paint::card(&p, text_card);
-        draw_word_grid(&p, text_card, pt, states, cursor, finished, &grid);
+        draw_word_grid(&p, text_card, pt, states, cursor, finished, &grid, blind);
     } else {
         // 英文 / 键位 / 单词：等宽整段
         let g = build_mono_galley(&p, chars, states, cursor, finished, c.width() - 56.0);
@@ -555,7 +595,7 @@ pub fn show(ui: &mut Ui, app: &mut DaziApp) {
     // 下一键提示 + 图例
     let hint_y = text_card.bottom() + 10.0;
     let expected = ps.session.expected();
-    let (next_key, next_shift) = if finished {
+    let (next_key, next_shift) = if finished || blind {
         (None, None)
     } else if let Some(ch) = expected {
         match key_for_char(ch) {
@@ -597,6 +637,15 @@ pub fn show(ui: &mut Ui, app: &mut DaziApp) {
         if let Some(f) = finger {
             paint::text(&p, pos2(x + 8.0, hint_y + 10.0), Align2::LEFT_CENTER, format!("·  {}", f.label()), 13.0, TEXT_DIM);
         }
+    } else if blind && !finished {
+        paint::text(
+            &p,
+            pos2(c.left() + 6.0, hint_y + 10.0),
+            Align2::LEFT_CENTER,
+            "盲打模式：已隐藏拼音与下一键提示，凭记忆输入",
+            12.5,
+            TEXT_DIM,
+        );
     }
     keyboard::draw_legend(&p, pos2(c.right(), hint_y + 1.0));
 
@@ -707,23 +756,49 @@ pub fn show(ui: &mut Ui, app: &mut DaziApp) {
             (format!("易错键：{}", parts.join(" · ")), TEXT_DIM)
         };
         paint::text(&p, pos2(cx, note_y), Align2::CENTER_CENTER, mis_text, 12.0, mis_color);
+        if !ps.wrong_words.is_empty() {
+            note_y += 23.0;
+            let ww: Vec<String> = ps.wrong_words.iter().take(3).map(|(h, _, _)| h.clone()).collect();
+            paint::text(
+                &p,
+                pos2(cx, note_y),
+                Align2::CENTER_CENTER,
+                format!("错词：{}", ww.join(" · ")),
+                12.0,
+                TEXT_DIM,
+            );
+        }
 
-        // 按钮
-        let bw = 132.0;
+        // 按钮（有错词时多一个「重练错词」）
+        let has_ww = !ps.wrong_words.is_empty();
+        let bw = if has_ww { 104.0 } else { 132.0 };
         let bh = 40.0;
-        let gap = 12.0;
-        let total = bw * 3.0 + gap * 2.0;
+        let gap = if has_ww { 8.0 } else { 12.0 };
+        let n = if has_ww { 4.0 } else { 3.0 };
+        let total = bw * n + gap * (n - 1.0);
         let bx0 = cx - total * 0.5;
         let by_btn = modal.bottom() - 30.0 - bh;
+        let fs = if has_ww { 13.5 } else { 14.0 };
         let r_again = Rect::from_min_size(pos2(bx0, by_btn), vec2(bw, bh));
         let r_next = Rect::from_min_size(pos2(bx0 + bw + gap, by_btn), vec2(bw, bh));
-        let r_home = Rect::from_min_size(pos2(bx0 + (bw + gap) * 2.0, by_btn), vec2(bw, bh));
-        if paint::button(ui, r_again, "res-again", "再练一次", 14.0, &BtnStyle::primary()).clicked() {
+        let r_ww = has_ww.then(|| Rect::from_min_size(pos2(bx0 + (bw + gap) * 2.0, by_btn), vec2(bw, bh)));
+        let home_x = bx0 + (bw + gap) * if has_ww { 3.0 } else { 2.0 };
+        let r_home = Rect::from_min_size(pos2(home_x, by_btn), vec2(bw, bh));
+        let c_again = paint::button(ui, r_again, "res-again", "再练一次", fs, &BtnStyle::primary()).clicked();
+        let c_next = paint::button(ui, r_next, "res-next", "换一组", fs, &BtnStyle::soft()).clicked();
+        let c_ww = r_ww
+            .map(|r| paint::button(ui, r, "res-wrong", "重练错词", fs, &BtnStyle::mint()).clicked())
+            .unwrap_or(false);
+        let c_home = paint::button(ui, r_home, "res-home", "返回首页", fs, &BtnStyle::ghost()).clicked();
+        if c_again {
             ps = PracticeState::new(ps.kind.clone(), &mut app.rng);
-        } else if paint::button(ui, r_next, "res-next", "换一组", 14.0, &BtnStyle::soft()).clicked() {
+        } else if c_next {
             let next_kind = ps.kind.next_group(&mut app.rng);
             ps = PracticeState::new(next_kind, &mut app.rng);
-        } else if paint::button(ui, r_home, "res-home", "返回首页", 14.0, &BtnStyle::ghost()).clicked() {
+        } else if c_ww {
+            let words: Vec<(String, String)> = ps.wrong_words.iter().map(|(h, p, _)| (h.clone(), p.clone())).collect();
+            ps = PracticeState::new(ExerciseKind::WrongWords(words), &mut app.rng);
+        } else if c_home {
             leave = true;
         }
     }

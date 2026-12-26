@@ -171,3 +171,82 @@ pub fn draw_legend(p: &eframe::egui::Painter, right_top: eframe::egui::Pos2) {
     }
     p.text(eframe::egui::pos2(x, yc), Align2::RIGHT_CENTER, "左手", label_font(), TEXT_FAINT);
 }
+
+/// 按错键热度渲染虚拟键盘：heat 为各物理键累计按错次数，颜色越深错得越多
+pub fn draw_heat(ui: &Ui, card_rect: Rect, heat: &[(PhysKey, u32)]) {
+    let p = ui.painter();
+    p.rect_filled(card_rect.translate(vec2(0.0, 3.0)), cr(18.0), SHADOW);
+    paint::grad_rect(p, card_rect, 18.0, Color32::from_rgb(0xF4, 0xF5, 0xFF), Color32::from_rgb(0xE3, 0xE7, 0xF8));
+    p.rect(
+        card_rect,
+        cr(18.0),
+        Color32::TRANSPARENT,
+        Stroke::new(1.0, Color32::from_rgb(0xD3, 0xDA, 0xF2)),
+        StrokeKind::Inside,
+    );
+
+    let inner = card_rect.shrink2(vec2(18.0, 14.0));
+    let gap = 5.0;
+    let unit = (inner.width() + gap) / 15.0;
+    let key_h = ((inner.height() - gap * 4.0) / 5.0).clamp(20.0, 46.0);
+    let total_h = key_h * 5.0 + gap * 4.0;
+    let y0 = inner.center().y - total_h * 0.5;
+    let max_n = heat.iter().map(|(_, n)| *n).max().unwrap_or(0).max(1);
+    let heat_of = |key: PhysKey| -> u32 { heat.iter().filter(|(k, _)| *k == key).map(|(_, n)| *n).sum() };
+
+    for (ri, row) in key_rows().iter().enumerate() {
+        let row_units: f32 = row.iter().map(|k| k.width_units).sum();
+        let mut x = inner.left() + (15.0 - row_units) * 0.5 * unit;
+        let y = y0 + ri as f32 * (key_h + gap);
+        for def in row {
+            let w = def.width_units * unit - gap;
+            let rect = Rect::from_min_size(eframe::egui::pos2(x, y), vec2(w, key_h));
+            let n = heat_of(def.key);
+            let base = def.finger.map(finger_bg).unwrap_or(KEY_NEUTRAL);
+            let t = (n as f32 / max_n as f32).clamp(0.0, 1.0);
+            let bg = if n == 0 {
+                base
+            } else {
+                mix(base, Color32::from_rgb(0xDC, 0x26, 0x26), 0.16 + 0.72 * t)
+            };
+            let fg = if t > 0.55 {
+                Color32::WHITE
+            } else {
+                def.finger.map(finger_fg).unwrap_or(TEXT_DIM)
+            };
+            let edge = darken(bg, 0.2);
+            p.rect(rect.translate(vec2(0.0, 2.6)), cr(7.4), edge, Stroke::NONE, StrokeKind::Inside);
+            paint::grad_rect(p, rect, 7.0, lighten(bg, 0.18), bg);
+            paint::gloss_top(p, rect, 7.0, 44);
+
+            let single = def.label.chars().count() == 1;
+            if single {
+                let label = def.label.to_uppercase();
+                p.text(
+                    rect.center(),
+                    Align2::CENTER_CENTER,
+                    label,
+                    FontId::new(key_h * 0.40, fonts::regular()),
+                    fg,
+                );
+            } else {
+                let fs = if w < 46.0 {
+                    (key_h * 0.20).max(8.5)
+                } else {
+                    key_h * 0.24
+                };
+                p.text(rect.center(), Align2::CENTER_CENTER, def.label, FontId::new(fs, fonts::regular()), fg);
+            }
+            if n > 0 {
+                p.text(
+                    rect.right_top() + vec2(-4.0, 2.0),
+                    Align2::RIGHT_TOP,
+                    format!("{n}"),
+                    FontId::new(9.5, fonts::bold()),
+                    fg,
+                );
+            }
+            x += def.width_units * unit;
+        }
+    }
+}

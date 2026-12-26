@@ -172,6 +172,54 @@ pub fn articles() -> &'static [Article] {
     })
 }
 
+/// 用 (汉字, 拼音) 列表构造连续拼音流（错词复习用）
+pub fn pinyin_text_from_pairs(pairs: &[(String, String)]) -> PinyinText {
+    let mut t = PinyinText { text: String::new(), phrases: Vec::new(), unit_marks: Vec::new() };
+    let mut char_idx = 0usize;
+    for (hanzi, pinyin) in pairs {
+        let py: String = pinyin.trim().to_ascii_lowercase().chars().filter(|c| c.is_ascii_lowercase()).collect();
+        if hanzi.is_empty() || py.is_empty() {
+            continue;
+        }
+        if !t.phrases.is_empty() {
+            t.text.push(' ');
+            char_idx += 1;
+        }
+        let start = char_idx;
+        let end = start + py.chars().count();
+        char_idx = end;
+        t.text.push_str(&py);
+        t.phrases.push(PinyinPhrase { hanzi: hanzi.clone(), start, end });
+        t.unit_marks.push((end - 1, hanzi.chars().count() as u32));
+    }
+    t
+}
+
+/// 从一次拼音录入的结算里找出打错的词：返回 (汉字, 拼音, 错误次数)，按错误次数降序，最多 10 个
+pub fn wrong_words_of(result: &crate::engine::session::SessionResult, pt: &PinyinText) -> Vec<(String, String, u32)> {
+    use std::collections::BTreeMap;
+    let mut per_phrase: Vec<u32> = vec![0; pt.phrases.len()];
+    for &pos in &result.wrong_positions {
+        if let Some(i) = pt.phrases.iter().position(|p| pos >= p.start && pos <= p.end) {
+            per_phrase[i] += 1;
+        }
+    }
+    let mut merged: BTreeMap<String, (String, u32)> = BTreeMap::new();
+    for (i, n) in per_phrase.into_iter().enumerate() {
+        if n == 0 {
+            continue;
+        }
+        let ph = &pt.phrases[i];
+        let py = pt.text[ph.start..ph.end].to_string();
+        let e = merged.entry(ph.hanzi.clone()).or_insert((py, 0));
+        e.1 += n;
+    }
+    let mut v: Vec<(String, String, u32)> = merged.into_iter().map(|(h, (p, n))| (h, p, n)).collect();
+    v.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
+    v.truncate(10);
+    v
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -241,5 +289,53 @@ mod tests {
             assert!(a.body.is_ascii(), "{}", a.title);
             assert!(a.body.chars().count() > 150);
         }
+    }
+
+    #[test]
+    fn pinyin_pairs_build_valid_stream() {
+        let pt = pinyin_text_from_pairs(&[
+            ("你好".into(), "nihao".into()),
+            ("世界".into(), "shijie".into()),
+        ]);
+        assert_eq!(pt.text, "nihao shijie");
+        assert_eq!(pt.phrases.len(), 2);
+        assert_eq!(pt.unit_marks, vec![(4, 2), (11, 2)]);
+        assert_eq!(pt.phrases[1].start, 6);
+        // 非法拼音会被过滤；全空则得到空流
+        let cleaned = pinyin_text_from_pairs(&[("好".into(), "HAO3".into())]);
+        assert_eq!(cleaned.text, "hao");
+        assert!(pinyin_text_from_pairs(&[("空".into(), "".into())]).phrases.is_empty());
+    }
+
+    #[test]
+    fn wrong_words_are_mapped_to_phrases() {
+        use crate::engine::session::{ErrorPolicy, TypingSession};
+        use std::time::{Duration, Instant};
+        let pt = pinyin_text_from_pairs(&[
+            ("你好".into(), "nihao".into()),
+            ("世界".into(), "shijie".into()),
+        ]);
+        let text = pt.text.clone();
+        let start = Instant::now();
+        let mut s = TypingSession::new(&text, ErrorPolicy::Block, None, pt.unit_marks.clone());
+        let mut t = start;
+        for (i, ch) in text.chars().enumerate() {
+            // 在 你好 的 i、o 之前和 世界 的 s 之前各按错一次
+            if i == 1 || i == 4 || i == 6 {
+                s.type_char('x', t);
+                t += Duration::from_millis(50);
+            }
+            s.type_char(ch, t);
+            t += Duration::from_millis(50);
+        }
+        assert!(s.is_finished());
+        let ww = wrong_words_of(&s.result(t), &pt);
+        assert_eq!(
+            ww,
+            vec![
+                ("你好".to_string(), "nihao".to_string(), 2),
+                ("世界".to_string(), "shijie".to_string(), 1),
+            ]
+        );
     }
 }
