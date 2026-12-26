@@ -1,0 +1,240 @@
+pub mod zh;
+
+use std::sync::OnceLock;
+
+use crate::engine::rng::Rng;
+
+pub struct Lesson {
+    pub name: &'static str,
+    pub keys: &'static str,
+    pub new_keys: &'static str,
+}
+
+pub const LESSONS: &[Lesson] = &[
+    Lesson { name: "第 1 关 · 基准键", keys: "asdfjkl;", new_keys: "asdfjkl;" },
+    Lesson { name: "第 2 关 · 食指中指", keys: "asdfjkl;eiru", new_keys: "eiru" },
+    Lesson { name: "第 3 关 · 上排键", keys: "asdfjkl;eiruqwtyop", new_keys: "qwtyop" },
+    Lesson { name: "第 4 关 · 下排键", keys: "asdfjkl;eiruqwtyopzxcvbnm", new_keys: "zxcvbnm" },
+    Lesson { name: "第 5 关 · 全字母", keys: "abcdefghijklmnopqrstuvwxyz", new_keys: "abcdefghijklmnopqrstuvwxyz" },
+];
+
+pub fn build_key_drill(lesson: usize, rng: &mut Rng) -> String {
+    let l = &LESSONS[lesson.min(LESSONS.len() - 1)];
+    let all: Vec<char> = l.keys.chars().collect();
+    let mut new: Vec<char> = l.new_keys.chars().collect();
+    // 打乱新键顺序后轮流放在每组开头，保证本关新键都会出现
+    for i in (1..new.len()).rev() {
+        let j = rng.below(i + 1);
+        new.swap(i, j);
+    }
+    let mut out = String::new();
+    for g in 0..8 {
+        if g > 0 {
+            out.push(' ');
+        }
+        out.push(new[g % new.len()]);
+        for _ in 0..3 {
+            let ch = if rng.below(100) < 55 {
+                new[rng.below(new.len())]
+            } else {
+                all[rng.below(all.len())]
+            };
+            out.push(ch);
+        }
+    }
+    out
+}
+
+pub fn words() -> &'static [&'static str] {
+    static WORDS: OnceLock<Vec<&'static str>> = OnceLock::new();
+    WORDS.get_or_init(|| {
+        include_str!("../../content/english_words.txt")
+            .lines()
+            .map(str::trim)
+            .filter(|w| !w.is_empty() && w.chars().all(|c| c.is_ascii_lowercase()))
+            .collect()
+    })
+}
+
+pub fn random_words(rng: &mut Rng, count: usize) -> String {
+    let ws = words();
+    if ws.is_empty() {
+        return String::new();
+    }
+    let mut picked = Vec::with_capacity(count);
+    let mut last = usize::MAX;
+    for _ in 0..count {
+        let mut idx = rng.below(ws.len());
+        if idx == last && ws.len() > 1 {
+            idx = (idx + 1 + rng.below(ws.len() - 1)) % ws.len();
+        }
+        last = idx;
+        picked.push(ws[idx]);
+    }
+    picked.join(" ")
+}
+
+#[derive(Clone, Debug)]
+pub struct PinyinEntry {
+    pub hanzi: &'static str,
+    pub pinyin: &'static str,
+}
+
+pub fn pinyin_entries() -> &'static [PinyinEntry] {
+    static ENTRIES: OnceLock<Vec<PinyinEntry>> = OnceLock::new();
+    ENTRIES.get_or_init(|| {
+        include_str!("../../content/pinyin.tsv")
+            .lines()
+            .filter_map(|line| {
+                let (hanzi, pinyin) = line.split_once('\t')?;
+                let hanzi = hanzi.trim();
+                let pinyin = pinyin.trim();
+                if hanzi.is_empty() || pinyin.is_empty() {
+                    return None;
+                }
+                Some(PinyinEntry { hanzi, pinyin })
+            })
+            .collect()
+    })
+}
+
+#[derive(Clone, Debug)]
+pub struct PinyinPhrase {
+    pub hanzi: String,
+    /// 该词拼音在整串目标文本中的起止字符下标（end 为开区间，不含词间空格）
+    pub start: usize,
+    pub end: usize,
+}
+
+#[derive(Clone, Debug)]
+pub struct PinyinText {
+    pub text: String,
+    pub phrases: Vec<PinyinPhrase>,
+    /// (词末字符下标, 该词汉字数)，用于统计 字/分
+    pub unit_marks: Vec<(usize, u32)>,
+}
+
+pub fn random_pinyin(rng: &mut Rng, count: usize) -> PinyinText {
+    let entries = pinyin_entries();
+    let n = count.min(entries.len());
+    let mut idxs: Vec<usize> = (0..entries.len()).collect();
+    for i in 0..n {
+        let j = i + rng.below(entries.len() - i);
+        idxs.swap(i, j);
+    }
+    let mut t = PinyinText { text: String::new(), phrases: Vec::new(), unit_marks: Vec::new() };
+    let mut char_idx = 0usize;
+    for (k, &ei) in idxs.iter().take(n).enumerate() {
+        let e = &entries[ei];
+        if k > 0 {
+            t.text.push(' ');
+            char_idx += 1;
+        }
+        let start = char_idx;
+        let end = start + e.pinyin.chars().count();
+        char_idx = end;
+        t.text.push_str(e.pinyin);
+        t.phrases.push(PinyinPhrase {
+            hanzi: e.hanzi.to_string(),
+            start,
+            end,
+        });
+        t.unit_marks.push((end - 1, e.hanzi.chars().count() as u32));
+    }
+    t
+}
+
+#[derive(Clone, Debug)]
+pub struct Article {
+    pub title: String,
+    pub body: String,
+}
+
+pub fn articles() -> &'static [Article] {
+    static ARTICLES: OnceLock<Vec<Article>> = OnceLock::new();
+    ARTICLES.get_or_init(|| {
+        include_str!("../../content/articles.txt")
+            .split("\n\n")
+            .filter_map(|block| {
+                let mut lines = block.lines().map(str::trim).filter(|l| !l.is_empty());
+                let title = lines.next()?.to_string();
+                let body: Vec<&str> = lines.collect();
+                if body.is_empty() {
+                    return None;
+                }
+                Some(Article { title, body: body.join(" ") })
+            })
+            .collect()
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn word_list_is_clean() {
+        let ws = words();
+        assert!(ws.len() >= 200);
+        assert!(ws.iter().all(|w| w.chars().all(|c| c.is_ascii_lowercase())));
+    }
+
+    #[test]
+    fn key_drills_only_use_lesson_keys() {
+        let mut rng = Rng::new(42);
+        for (i, lesson) in LESSONS.iter().enumerate() {
+            let drill = build_key_drill(i, &mut rng);
+            assert!(drill.chars().all(|c| c == ' ' || lesson.keys.contains(c)), "lesson {i}: {drill}");
+            // 8 组以内要保证每个新键至少出现一次
+            if lesson.new_keys.chars().count() <= 8 {
+                for ch in lesson.new_keys.chars() {
+                    assert!(drill.contains(ch), "lesson {i} missing {ch}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn pinyin_data_is_valid() {
+        let entries = pinyin_entries();
+        assert!(entries.len() >= 100, "only {} entries", entries.len());
+        let mut seen = std::collections::HashSet::new();
+        for e in entries {
+            assert!(seen.insert(e.hanzi), "duplicate hanzi: {}", e.hanzi);
+            assert!(
+                e.pinyin.chars().all(|c| c.is_ascii_lowercase()),
+                "bad pinyin for {}: {}",
+                e.hanzi,
+                e.pinyin
+            );
+            assert!(e.hanzi.chars().all(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)), "bad hanzi: {}", e.hanzi);
+        }
+    }
+
+    #[test]
+    fn pinyin_text_builds_marks() {
+        let mut rng = Rng::new(7);
+        let t = random_pinyin(&mut rng, 6);
+        assert_eq!(t.phrases.len(), 6);
+        assert_eq!(t.unit_marks.len(), 6);
+        let total_hanzi: u32 = t.unit_marks.iter().map(|(_, n)| n).sum();
+        let expect_hanzi: u32 = t.phrases.iter().map(|p| p.hanzi.chars().count() as u32).sum();
+        assert_eq!(total_hanzi, expect_hanzi);
+        let chars: Vec<char> = t.text.chars().collect();
+        for p in &t.phrases {
+            let slice: String = chars[p.start..p.end].iter().collect();
+            assert!(!slice.is_empty() && slice.chars().all(|c| c.is_ascii_lowercase()));
+            assert_eq!(t.text.chars().count(), t.unit_marks.last().unwrap().0 + 1);
+        }
+    }
+
+    #[test]
+    fn articles_are_ascii() {
+        let arts = articles();
+        assert_eq!(arts.len(), 3);
+        for a in arts {
+            assert!(a.body.is_ascii(), "{}", a.title);
+            assert!(a.body.chars().count() > 150);
+        }
+    }
+}
