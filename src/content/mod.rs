@@ -16,6 +16,8 @@ pub const LESSONS: &[Lesson] = &[
     Lesson { name: "第 3 关 · 上排键", keys: "asdfjkl;eiruqwtyop", new_keys: "qwtyop" },
     Lesson { name: "第 4 关 · 下排键", keys: "asdfjkl;eiruqwtyopzxcvbnm", new_keys: "zxcvbnm" },
     Lesson { name: "第 5 关 · 全字母", keys: "abcdefghijklmnopqrstuvwxyz", new_keys: "abcdefghijklmnopqrstuvwxyz" },
+    Lesson { name: "第 6 关 · 数字键", keys: "1234567890", new_keys: "1234567890" },
+    Lesson { name: "第 7 关 · 常用符号", keys: "-=[];',./", new_keys: "-=[];',./" },
 ];
 
 pub fn build_key_drill(lesson: usize, rng: &mut Rng) -> String {
@@ -28,7 +30,9 @@ pub fn build_key_drill(lesson: usize, rng: &mut Rng) -> String {
         new.swap(i, j);
     }
     let mut out = String::new();
-    for g in 0..8 {
+    // 新键多于 8 个（数字键、符号键）时每组让每个新键各当一次开头，保证都能练到
+    let groups = 8usize.max(new.len().min(10));
+    for g in 0..groups {
         if g > 0 {
             out.push(' ');
         }
@@ -185,13 +189,14 @@ mod tests {
         for (i, lesson) in LESSONS.iter().enumerate() {
             let drill = build_key_drill(i, &mut rng);
             assert!(drill.chars().all(|c| c == ' ' || lesson.keys.contains(c)), "lesson {i}: {drill}");
-            // 8 组以内要保证每个新键至少出现一次
-            if lesson.new_keys.chars().count() <= 8 {
+            // 新键不超过 10 个时，每个新键都应至少出现一次
+            if lesson.new_keys.chars().count() <= 10 {
                 for ch in lesson.new_keys.chars() {
                     assert!(drill.contains(ch), "lesson {i} missing {ch}");
                 }
             }
         }
+        assert_eq!(LESSONS.len(), 7, "5 关字母 + 数字键 + 常用符号");
     }
 
     #[test]

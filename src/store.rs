@@ -25,6 +25,9 @@ pub struct Record {
     /// 本组易错键（目标字符, 按错次数），只保留前几项；旧版数据无此字段
     #[serde(default)]
     pub mistakes: Vec<(char, u32)>,
+    /// 打字游戏得分；非游戏记录为 0
+    #[serde(default)]
+    pub score: u32,
 }
 
 impl Record {
@@ -149,6 +152,16 @@ impl History {
         self.records.iter().map(|r| r.chars).sum()
     }
 
+    /// 打字游戏历史最高分（没有记录则为 0）
+    pub fn best_game_score(&self) -> u32 {
+        self.records
+            .iter()
+            .filter(|r| r.mode == "打字游戏")
+            .map(|r| r.score)
+            .max()
+            .unwrap_or(0)
+    }
+
     /// 汇总英文 / 中文（拼音）易错键次数，次数降序、同次数按字符升序
     pub fn mistake_totals(&self, pinyin: bool) -> Vec<(char, u32)> {
         let mut map: BTreeMap<char, u32> = BTreeMap::new();
@@ -216,6 +229,7 @@ mod tests {
             errors: 3,
             chars: 250,
             mistakes: vec![],
+            score: 0,
         }
     }
 
@@ -316,6 +330,26 @@ mod tests {
         h.push(zh2);
         assert_eq!(h.mistake_totals(false), vec![('e', 2), ('r', 1)]);
         assert_eq!(h.mistake_totals(true), vec![('n', 5), ('e', 1), ('g', 1)]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn best_game_score_tracks_game_records_only() {
+        let dir = std::env::temp_dir().join(format!("dazi_game_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let mut h = History::load_from(dir.join("history.json"));
+        assert_eq!(h.best_game_score(), 0);
+        let mut g1 = sample(1);
+        g1.mode = "打字游戏".into();
+        g1.score = 120;
+        let mut g2 = sample(2);
+        g2.mode = "打字游戏".into();
+        g2.score = 320;
+        h.push(g1);
+        h.push(g2);
+        h.push(sample(3));
+        assert_eq!(h.best_game_score(), 320);
         let _ = fs::remove_dir_all(&dir);
     }
 }

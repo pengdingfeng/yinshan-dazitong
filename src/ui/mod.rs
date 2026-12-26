@@ -1,5 +1,6 @@
 pub mod chrome;
 pub mod fonts;
+pub mod game;
 pub mod history;
 pub mod home;
 pub mod keyboard;
@@ -11,7 +12,7 @@ pub mod theme;
 #[cfg(test)]
 mod smoke_tests {
     use super::*;
-    use crate::app::{ChartTab, DaziApp, ExerciseKind, LibraryState, Page, PracticeState};
+    use crate::app::{ChartTab, DaziApp, ExerciseKind, Page, PracticeState};
     use crate::content::zh::ZhKind;
     use crate::engine::rng::Rng;
     use crate::store::{History, Record};
@@ -34,6 +35,7 @@ mod smoke_tests {
             errors: 4,
             chars: 330,
             mistakes: vec![('n', 2), ('e', 1)],
+            score: 0,
         };
         history.push(zh.clone());
         zh.mode = "英文测试".into();
@@ -64,6 +66,7 @@ mod smoke_tests {
             Page::Practice(_) => practice::show(ui, app),
             Page::History => history::show(ui, app),
             Page::Library(_) => library::show(ui, app),
+            Page::Game(_) => game::show(ui, app),
         });
     }
 
@@ -104,5 +107,38 @@ mod smoke_tests {
         let saved = app.history.records.last().unwrap();
         assert_eq!(saved.mode, "中文测试");
         assert!(saved.mistakes.is_empty(), "全对输入不应有易错键");
+    }
+
+    #[test]
+    fn game_page_renders_and_saves_result() {
+        let mut app = seeded_app("game");
+        app.open_game();
+        render(&mut app);
+        // 模拟字母雨进行中：手动放一个字母、打中一个、漏掉三个结束
+        match &mut app.page {
+            Page::Game(gs) => {
+                gs.drops.push(crate::app::GameDrop { ch: 'a', x: 0.5, y: 0.6, speed: 0.1, color: 0 });
+                gs.score = 30;
+                gs.lives = 1;
+                gs.drops.push(crate::app::GameDrop { ch: 'b', x: 0.3, y: 1.2, speed: 0.1, color: 1 });
+                // y >= 1 会在 advance 里判为漏掉；为保持 dt 有效，把 last_tick 推到刚过去
+                gs.finished = false;
+                let _ = &gs.result;
+            }
+            _ => panic!("应在游戏页"),
+        }
+        let before = app.history.records.len();
+        // 兜底：直接把 lives 置零并走 advance 结束，测试渲染与结算保存
+        if let Page::Game(gs) = &mut app.page {
+            gs.lives = 0;
+            let now = std::time::Instant::now();
+            let mut rng = Rng::new(11);
+            gs.advance(now + std::time::Duration::from_secs(1), &mut rng);
+        }
+        render(&mut app);
+        assert_eq!(app.history.records.len(), before + 1);
+        let saved = app.history.records.last().unwrap();
+        assert_eq!(saved.mode, "打字游戏");
+        assert_eq!(saved.score, 30);
     }
 }

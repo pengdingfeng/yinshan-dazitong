@@ -80,10 +80,14 @@ pub fn show(ui: &mut Ui, app: &mut DaziApp) {
     let x0 = c.left();
     let w = c.width();
 
-    // ---- 顶栏右侧：统计胶囊 + 成绩记录 ----
+    // ---- 顶栏右侧：统计胶囊 + 成绩记录 + 打字游戏 ----
     let hist_btn = Rect::from_min_size(pos2(c.right() - 118.0, banner.top() + 26.0), vec2(118.0, 36.0));
     if chrome::banner_button(ui, hist_btn, "go-history", "成绩记录") {
         app.open_history();
+    }
+    let game_btn = Rect::from_min_size(pos2(hist_btn.left() - 10.0 - 118.0, hist_btn.top()), vec2(118.0, 36.0));
+    if chrome::banner_button(ui, game_btn, "go-game", "打字游戏") {
+        app.open_game();
     }
     let stat_line = if app.history.records.is_empty() {
         "还没有练习记录 · 开始第一练吧".to_string()
@@ -104,7 +108,7 @@ pub fn show(ui: &mut Ui, app: &mut DaziApp) {
     let pill_g = p.layout_no_wrap(stat_line.clone(), FontId::new(12.5, fonts::regular()), Color32::WHITE);
     let pill_w = pill_g.size().x + 30.0;
     let pill_r = Rect::from_min_size(
-        pos2(hist_btn.left() - 12.0 - pill_w, banner.top() + 27.0),
+        pos2(game_btn.left() - 12.0 - pill_w, banner.top() + 27.0),
         vec2(pill_w, 34.0),
     );
     p.rect(
@@ -233,16 +237,16 @@ pub fn show(ui: &mut Ui, app: &mut DaziApp) {
         &p,
         pos2(c1.left() + 76.0, c1.top() + 51.0),
         Align2::LEFT_CENTER,
-        "从基准键开始，按指法逐排解锁",
+        "基准键起步，字母 · 数字 · 符号逐排解锁",
         11.5,
         TEXT_DIM,
     );
-    let chip_w = (480.0 - 40.0 - 16.0) / 3.0;
+    let chip_w = (480.0 - 40.0 - 24.0) / 4.0;
     let chip_h = 30.0;
     let chips_y = c1.top() + 80.0;
     for (i, lesson) in LESSONS.iter().enumerate() {
-        let col = i % 3;
-        let row = i / 3;
+        let col = i % 4;
+        let row = i / 4;
         let r = Rect::from_min_size(
             pos2(c1.left() + 20.0 + col as f32 * (chip_w + 8.0), chips_y + row as f32 * (chip_h + 6.0)),
             vec2(chip_w, chip_h),

@@ -31,7 +31,7 @@ const WG_WORD_GAP: f32 = 13.0;
 const WG_GRID_H: f32 = WG_PAGE_ROWS as f32 * WG_CELL_H + (WG_PAGE_ROWS - 1) as f32 * WG_ROW_GAP;
 const WG_CARD_H: f32 = WG_GRID_H + WG_PAD * 2.0;
 
-fn map_phys_key(k: egui::Key) -> Option<PhysKey> {
+pub(crate) fn map_phys_key(k: egui::Key) -> Option<PhysKey> {
     use egui::Key as K;
     use PhysKey as P;
     Some(match k {
@@ -93,7 +93,7 @@ fn map_phys_key(k: egui::Key) -> Option<PhysKey> {
     })
 }
 
-fn fmt_time(secs: f32) -> String {
+pub(crate) fn fmt_time(secs: f32) -> String {
     let s = secs.max(0.0) as u32;
     format!("{}:{:02}", s / 60, s % 60)
 }
@@ -333,7 +333,7 @@ fn draw_word_grid(
     }
 }
 
-fn stat_tile(
+pub(crate) fn stat_tile(
     p: &Painter,
     r: Rect,
     glyph: &str,
